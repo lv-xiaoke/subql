@@ -795,6 +795,37 @@ describe('CLI codegen:generate', () => {
     });
   });
 
+  it('reads and edits only the project exported under the default name', () => {
+    const helper = "const helper = {endpoint: 'https://other', dataSources: [other]};";
+    const project = "const project = {network: {endpoint: ['https://rpc']}, dataSources: [one]};";
+    for (const manifest of [
+      `${helper} ${project} export {helper, project as default};`,
+      `${helper} export {project as default}; ${project}`,
+    ]) {
+      expect(extractFromTs(manifest, {dataSources: undefined, endpoint: ENDPOINT_REG})).toEqual({
+        dataSources: '[one]',
+        endpoint: ['https://rpc'],
+      });
+      expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://rpc']", 'rpc'));
+      expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(manifest.replace('[one]', '[]'));
+    }
+  });
+
+  it.each([
+    'export {project as default}; project = other;',
+    "export {project as default} from './other';",
+    "export {default} from './other';",
+    "export * as default from './other';",
+    'type project = {}; export type {project as default};',
+    'type project = {}; export {type project as default};',
+    'export default interface Project {}',
+  ])('does not edit unrelated local fields for %s', (statement) => {
+    const manifest = `let project = {network: {endpoint: ['https://unused']}, dataSources: [two]}; ${statement}`;
+    expect(extractFromTs(manifest, {endpoint: ENDPOINT_REG}).endpoint).toBeNull();
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest);
+    expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
+  });
+
   it('uses the last matching explicit or spread property for reads and edits', () => {
     const project = "const project = {network: {endpoint: ['https://rpc']}, dataSources: [one]};";
     const manifest = `${project} export default {dataSources: [zero], ...project, ...{name: 'test'}};`;

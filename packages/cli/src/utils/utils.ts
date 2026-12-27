@@ -209,15 +209,21 @@ function writesTsBinding(expression: ts.Expression, name: string): boolean {
 }
 
 // Resolve local object declarations without executing the manifest.
-function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: string): ts.Expression | undefined {
-  // Aliases capture the binding at their own position, before any later redeclaration.
+function getTsProperty(
+  source: ts.SourceFile,
+  object: ts.Expression,
+  name: string,
+  liveBinding = false
+): ts.Expression | undefined {
   function initializerAt(reference: ts.Identifier): ts.Expression | undefined {
+    // A named export is live, but aliases inside the initializer still capture their value at the reference.
+    const position = liveBinding && reference === object ? source.end : reference.pos;
     let binding: ts.Expression | undefined;
     for (const statement of source.statements) {
-      if (statement.pos >= reference.pos) break;
+      if (statement.pos >= position) break;
       if (ts.isVariableStatement(statement)) {
         for (const declaration of statement.declarationList.declarations) {
-          if (declaration.end > reference.pos) break;
+          if (declaration.end > position) break;
           if (!declaration.initializer) continue;
           if (ts.isIdentifier(declaration.name) && declaration.name.text === reference.text) {
             binding = declaration.initializer;
@@ -275,6 +281,32 @@ function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: strin
   return lookup(object) ?? undefined;
 }
 
+// Only fragments with no default export (undefined) may fall back to a whole-file search.
+// A default export that cannot be edited locally (null) must leave unrelated objects alone.
+function findTsDefaultExport(source: ts.SourceFile) {
+  for (const statement of source.statements) {
+    if (ts.isExportAssignment(statement)) return {expression: statement.expression, liveBinding: false};
+    if (
+      ts.canHaveModifiers(statement) &&
+      ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
+    ) {
+      return null;
+    }
+    if (!ts.isExportDeclaration(statement) || !statement.exportClause) continue;
+    const clause = statement.exportClause;
+    if (ts.isNamespaceExport(clause)) {
+      if (clause.name.text === 'default') return null;
+      continue;
+    }
+    const specifier = clause.elements.find((element) => element.name.text === 'default');
+    if (!specifier) continue;
+    if (statement.moduleSpecifier || statement.isTypeOnly || specifier.isTypeOnly) return null;
+    const local = specifier.propertyName;
+    return local && ts.isIdentifier(local) ? {expression: local, liveBinding: true} : null;
+  }
+  return undefined;
+}
+
 function findTsValue(content: string, key: string) {
   // A standalone data source must parse as an object expression, not a block.
   const wrap = content.trimStart().startsWith('{');
@@ -289,12 +321,13 @@ function findTsValue(content: string, key: string) {
     return ts.forEachChild(node, visit);
   }
 
-  const exported = source.statements.find(ts.isExportAssignment);
+  const exported = key === 'dataSources' || key === 'endpoint' ? findTsDefaultExport(source) : undefined;
+  if (exported === null) return undefined;
   let field: ts.Expression | undefined;
   if (exported && key === 'dataSources') {
-    field = getTsProperty(source, exported.expression, key);
+    field = getTsProperty(source, exported.expression, key, exported.liveBinding);
   } else if (exported && key === 'endpoint') {
-    const network = getTsProperty(source, exported.expression, 'network');
+    const network = getTsProperty(source, exported.expression, 'network', exported.liveBinding);
     field = network && getTsProperty(source, network, key);
   } else {
     field = visit(source);
