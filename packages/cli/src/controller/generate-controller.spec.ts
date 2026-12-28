@@ -813,6 +813,7 @@ describe('CLI codegen:generate', () => {
 
   it.each([
     'export {project as default}; project = other;',
+    'export {project as default}; if (useOther) { project = other; }',
     "export {project as default} from './other';",
     "export {default} from './other';",
     "export * as default from './other';",
@@ -856,6 +857,7 @@ describe('CLI codegen:generate', () => {
       `${active} export default project; ${unused}`,
       `${active} const alias = project; ${unused} export default alias;`,
       `${active} export default project; [project] = [other];`,
+      `${active} export default project; if (useOther) { project = other; }`,
       `${active} const alias = project; ({p: project} = src); export default alias;`,
     ]) {
       expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://active']", 'rpc'));
@@ -882,6 +884,9 @@ describe('CLI codegen:generate', () => {
     '({...project} = src)',
     'foo((project as any) = other)',
     'const result = foo(project = other)',
+    'if (useOther) { project = other; }',
+    'for (const candidate of projects) { [project] = candidate; }',
+    'for (project of projects) {}',
   ])('does not use the previous binding after %s', (statement) => {
     const manifest = `let project = {network: {endpoint: ['https://unused']}, dataSources: [two]};
       ${statement};
@@ -891,6 +896,19 @@ describe('CLI codegen:generate', () => {
     expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
   });
 
+  it.each([
+    'if (enabled) { let project = local; project = other; }',
+    'if (enabled) { let {entry: [project]} = local; project = other; }',
+    'try { run(); } catch (project) { project = other; }',
+    'for (let project of projects) { project = other; }',
+  ])('ignores writes to a shadowed project in %s', (statement) => {
+    const manifest = `let project = {network: {endpoint: ['https://active']}, dataSources: [one]};
+      ${statement}
+      export default project;`;
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://active']", 'rpc'));
+    expect(extractArrayValueFromTsManifest(manifest, 'dataSources')).toBe('[one]');
+  });
+
   it('ignores reads, unrelated targets and deferred assignments', () => {
     const manifest = `let project = {network: {endpoint: ['https://active']}, dataSources: [one]};
       [other] = [project];
@@ -898,6 +916,7 @@ describe('CLI codegen:generate', () => {
       obj.project = other;
       foo(project);
       const later = () => { project = other; };
+      if (enabled) { register(() => { project = other; }); }
       export default project;`;
     expect(extractArrayValueFromTsManifest(manifest, 'dataSources')).toBe('[one]');
     expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://active']", 'rpc'));

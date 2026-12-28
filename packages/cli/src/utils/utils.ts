@@ -183,7 +183,7 @@ function unwrapTsValue(value: ts.Expression): ts.Expression {
   return value;
 }
 
-function writesTsBinding(expression: ts.Expression, name: string): boolean {
+function writesTsBinding(root: ts.Node, name: string): boolean {
   // In a destructuring target, follow values rather than keys or member names.
   function targets(value: ts.Expression): boolean {
     const target = unwrapTsValue(value);
@@ -198,14 +198,36 @@ function writesTsBinding(expression: ts.Expression, name: string): boolean {
     });
   }
 
+  function bindsName(binding: ts.BindingName): boolean {
+    if (ts.isIdentifier(binding)) return binding.text === name;
+    return binding.elements.some((element) => ts.isBindingElement(element) && bindsName(element.name));
+  }
+
+  function shadows(list: ts.VariableDeclarationList): boolean {
+    return !!(list.flags & ts.NodeFlags.BlockScoped) && list.declarations.some((d) => bindsName(d.name));
+  }
+
   function visit(node: ts.Node): boolean {
     if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isTypeNode(node)) return false;
+    // A block, catch parameter or loop can introduce a different binding with the same name.
+    if (ts.isBlock(node) && node.statements.some((s) => ts.isVariableStatement(s) && shadows(s.declarationList))) {
+      return false;
+    }
+    if (ts.isCatchClause(node) && node.variableDeclaration && bindsName(node.variableDeclaration.name)) return false;
+    if (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) {
+      const init = node.initializer;
+      if (init && ts.isVariableDeclarationList(init)) {
+        if (shadows(init)) return false;
+      } else if (init && !ts.isForStatement(node) && targets(init)) {
+        return true;
+      }
+    }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && targets(node.left)) {
       return true;
     }
     return !!ts.forEachChild(node, visit);
   }
-  return visit(expression);
+  return visit(root);
 }
 
 // Resolve local object declarations without executing the manifest.
@@ -231,11 +253,7 @@ function getTsProperty(
             binding = undefined;
           }
         }
-      } else if (
-        binding &&
-        ts.isExpressionStatement(statement) &&
-        writesTsBinding(statement.expression, reference.text)
-      ) {
+      } else if (binding && writesTsBinding(statement, reference.text)) {
         binding = undefined;
       }
     }
