@@ -183,7 +183,7 @@ function unwrapTsValue(value: ts.Expression): ts.Expression {
   return value;
 }
 
-function writesTsBinding(root: ts.Node, name: string): boolean {
+function writesTsBinding(root: ts.Node, name: string, before: number): boolean {
   // In a destructuring target, follow values rather than keys or member names.
   function targets(value: ts.Expression): boolean {
     const target = unwrapTsValue(value);
@@ -208,21 +208,33 @@ function writesTsBinding(root: ts.Node, name: string): boolean {
   }
 
   function visit(node: ts.Node): boolean {
+    // A spread can capture the binding before a later assignment in the same statement.
+    if (node.pos >= before) return false;
     if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isTypeNode(node)) return false;
     // A block, catch parameter or loop can introduce a different binding with the same name.
     if (ts.isBlock(node) && node.statements.some((s) => ts.isVariableStatement(s) && shadows(s.declarationList))) {
       return false;
     }
     if (ts.isCatchClause(node) && node.variableDeclaration && bindsName(node.variableDeclaration.name)) return false;
+    // A nested var shares the outer binding. A bare declaration does not overwrite it.
+    if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
+      if (node.declarations.some((d) => d.initializer && bindsName(d.name))) return true;
+    }
     if (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) {
       const init = node.initializer;
       if (init && ts.isVariableDeclarationList(init)) {
         if (shadows(init)) return false;
+        if (!ts.isForStatement(node) && init.declarations.some((d) => bindsName(d.name))) return true;
       } else if (init && !ts.isForStatement(node) && targets(init)) {
         return true;
       }
     }
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && targets(node.left)) {
+    if (
+      node.end <= before &&
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      targets(node.left)
+    ) {
       return true;
     }
     return !!ts.forEachChild(node, visit);
@@ -245,15 +257,19 @@ function getTsProperty(
       if (statement.pos >= position) break;
       if (ts.isVariableStatement(statement)) {
         for (const declaration of statement.declarationList.declarations) {
-          if (declaration.end > position) break;
+          if (declaration.pos >= position) break;
           if (!declaration.initializer) continue;
-          if (ts.isIdentifier(declaration.name) && declaration.name.text === reference.text) {
+          if (
+            declaration.end <= position &&
+            ts.isIdentifier(declaration.name) &&
+            declaration.name.text === reference.text
+          ) {
             binding = declaration.initializer;
-          } else if (binding && writesTsBinding(declaration.initializer, reference.text)) {
+          } else if (binding && writesTsBinding(declaration.initializer, reference.text, position)) {
             binding = undefined;
           }
         }
-      } else if (binding && writesTsBinding(statement, reference.text)) {
+      } else if (binding && writesTsBinding(statement, reference.text, position)) {
         binding = undefined;
       }
     }

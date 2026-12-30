@@ -858,11 +858,24 @@ describe('CLI codegen:generate', () => {
       `${active} const alias = project; ${unused} export default alias;`,
       `${active} export default project; [project] = [other];`,
       `${active} export default project; if (useOther) { project = other; }`,
+      `${active} export default {...project, name: (project = {}, 'demo')};`,
+      `${active} if (enabled) { var project; } export default project;`,
+      `${active} const copy = {...project, name: (project = {}, 'demo')}; export default copy;`,
       `${active} const alias = project; ({p: project} = src); export default alias;`,
     ]) {
+      expect(extractArrayValueFromTsManifest(manifest, 'dataSources')).toBe('[one]');
       expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://active']", 'rpc'));
       expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(manifest.replace('[one]', '[]'));
     }
+  });
+
+  it.each([
+    'export default {name: (project = other, "demo"), ...project};',
+    'const copy = {name: (project = other, "demo"), ...project}; export default copy;',
+  ])('rejects a write before the spread in %s', (statement) => {
+    const manifest = `let project = {network: {endpoint: ['https://unused']}, dataSources: [one]}; ${statement}`;
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest);
+    expect(() => extractArrayValueFromTsManifest(manifest, 'dataSources')).toThrow('dataSources not found');
   });
 
   it.each(['project', '(project)', '(project as any)', 'project!', '((project!) as any)'])(
@@ -885,12 +898,17 @@ describe('CLI codegen:generate', () => {
     'foo((project as any) = other)',
     'const result = foo(project = other)',
     'if (useOther) { project = other; }',
+    'if (useOther) { var project = other; }',
+    'if (useOther) { var {entry: project} = other; }',
     'for (const candidate of projects) { [project] = candidate; }',
     'for (project of projects) {}',
+    'for (var project of projects) {}',
+    'for (var project in projects) {}',
   ])('does not use the previous binding after %s', (statement) => {
-    const manifest = `let project = {network: {endpoint: ['https://unused']}, dataSources: [two]};
+    const manifest = `var project = {network: {endpoint: ['https://unused']}, dataSources: [two]};
       ${statement};
       export default project;`;
+    expect(extractFromTs(manifest, {endpoint: ENDPOINT_REG}).endpoint).toBeNull();
     expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest);
     expect(() => extractArrayValueFromTsManifest(manifest, 'dataSources')).toThrow('dataSources not found');
     expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
