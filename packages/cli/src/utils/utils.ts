@@ -183,6 +183,11 @@ function unwrapTsValue(value: ts.Expression): ts.Expression {
   return value;
 }
 
+function bindsName(binding: ts.BindingName, name: string): boolean {
+  if (ts.isIdentifier(binding)) return binding.text === name;
+  return binding.elements.some((element) => ts.isBindingElement(element) && bindsName(element.name, name));
+}
+
 function writesTsBinding(root: ts.Node, name: string, before: number): boolean {
   // In a destructuring target, follow values rather than keys or member names.
   function targets(value: ts.Expression): boolean {
@@ -198,13 +203,8 @@ function writesTsBinding(root: ts.Node, name: string, before: number): boolean {
     });
   }
 
-  function bindsName(binding: ts.BindingName): boolean {
-    if (ts.isIdentifier(binding)) return binding.text === name;
-    return binding.elements.some((element) => ts.isBindingElement(element) && bindsName(element.name));
-  }
-
   function shadows(list: ts.VariableDeclarationList): boolean {
-    return !!(list.flags & ts.NodeFlags.BlockScoped) && list.declarations.some((d) => bindsName(d.name));
+    return !!(list.flags & ts.NodeFlags.BlockScoped) && list.declarations.some((d) => bindsName(d.name, name));
   }
 
   function visit(node: ts.Node): boolean {
@@ -215,16 +215,17 @@ function writesTsBinding(root: ts.Node, name: string, before: number): boolean {
     if (ts.isBlock(node) && node.statements.some((s) => ts.isVariableStatement(s) && shadows(s.declarationList))) {
       return false;
     }
-    if (ts.isCatchClause(node) && node.variableDeclaration && bindsName(node.variableDeclaration.name)) return false;
+    if (ts.isCatchClause(node) && node.variableDeclaration && bindsName(node.variableDeclaration.name, name))
+      return false;
     // A nested var shares the outer binding. A bare declaration does not overwrite it.
     if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
-      if (node.declarations.some((d) => d.initializer && bindsName(d.name))) return true;
+      if (node.declarations.some((d) => d.initializer && bindsName(d.name, name))) return true;
     }
     if (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) {
       const init = node.initializer;
       if (init && ts.isVariableDeclarationList(init)) {
         if (shadows(init)) return false;
-        if (!ts.isForStatement(node) && init.declarations.some((d) => bindsName(d.name))) return true;
+        if (!ts.isForStatement(node) && init.declarations.some((d) => bindsName(d.name, name))) return true;
       } else if (init && !ts.isForStatement(node) && targets(init)) {
         return true;
       }
@@ -259,12 +260,9 @@ function getTsProperty(
         for (const declaration of statement.declarationList.declarations) {
           if (declaration.pos >= position) break;
           if (!declaration.initializer) continue;
-          if (
-            declaration.end <= position &&
-            ts.isIdentifier(declaration.name) &&
-            declaration.name.text === reference.text
-          ) {
-            binding = declaration.initializer;
+          if (declaration.end <= position && bindsName(declaration.name, reference.text)) {
+            // A destructuring initializer represents the entire source, so the selected value is unknown.
+            binding = ts.isIdentifier(declaration.name) ? declaration.initializer : undefined;
           } else if (binding && writesTsBinding(declaration.initializer, reference.text, position)) {
             binding = undefined;
           }

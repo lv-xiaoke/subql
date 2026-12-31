@@ -856,6 +856,9 @@ describe('CLI codegen:generate', () => {
     for (const manifest of [
       `${active} export default project; ${unused}`,
       `${active} const alias = project; ${unused} export default alias;`,
+      `${active} const alias = project; var {project} = src; export default alias;`,
+      `${active} var {project: other} = src; export default project;`,
+      `${active} var project = {...project}; export default project;`,
       `${active} export default project; [project] = [other];`,
       `${active} export default project; if (useOther) { project = other; }`,
       `${active} export default {...project, name: (project = {}, 'demo')};`,
@@ -890,6 +893,10 @@ describe('CLI codegen:generate', () => {
   );
 
   it.each([
+    'var {project} = src',
+    'var [project] = projects',
+    'var {entry: [, project = fallback]} = src',
+    "var {entry: project} = {entry: other, network: {endpoint: ['https://unused']}, dataSources: [one]}",
     '[project] = [other]',
     '({p: project} = src)',
     '({project} = src)',
